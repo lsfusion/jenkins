@@ -58,10 +58,12 @@ echo "[deployMcp] image after:  $after"
 
 # The server starts in ~3 s; 60 s leaves room for a slow host. exec fails while
 # the container restarts, urlopen while nothing listens or the path is 404.
+# exec reads stdin, and stdin is the rest of this script (bash -s): without
+# </dev/null the first exec eats it, and the job ends green, unchecked.
 version=""
 deadline=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$deadline" ]; do
-    if version=$($DC exec -T "$SERVICE" python -c 'import json, os, urllib.request; d = json.load(urllib.request.urlopen("http://127.0.0.1:%s/health" % os.environ.get("MCP_PORT", "8000"), timeout=5)); assert d["status"] == "ok"; print(d["server_version"])' 2>/dev/null); then
+    if version=$($DC exec -T "$SERVICE" python -c 'import json, os, urllib.request; d = json.load(urllib.request.urlopen("http://127.0.0.1:%s/health" % os.environ.get("MCP_PORT", "8000"), timeout=5)); assert d["status"] == "ok"; print(d["server_version"])' </dev/null 2>/dev/null); then
         break
     fi
     version=""
