@@ -13,6 +13,12 @@
 // clients get HTTP 404 "Session not found" until they re-initialize (see the
 // MCPRemoteClient resilience note). That is inherent to any redeploy.
 //
+// The job is green only once the new server answers its GET /health. A
+// running container alone proves nothing: a server that fails at startup
+// leaves one behind, restarting it in a loop (restart: unless-stopped).
+// /health asks neither OpenAI nor the docs site, so red here means the server
+// itself. The check runs inside the container, past Caddy.
+//
 // Arguments (all optional):
 //   remoteHost: ssh target for the stack host   (default: 'root@ai.lsfusion.org')
 //   stackDir:   compose project dir on the host (default: '/opt/stack')
@@ -49,6 +55,20 @@ cid=$($DC ps -q "$SERVICE" 2>/dev/null || true)
 after=$([ -n "$cid" ] && docker inspect --format '{{.Image}}' "$cid" || echo none)
 echo "[deployMcp] image after:  $after"
 [ -n "$cid" ] || { echo "[deployMcp] ERROR: $SERVICE has no running container after up -d"; exit 1; }
+
+# The server starts in ~3 s; 60 s leaves room for a slow host. exec fails while
+# the container restarts, urlopen while nothing listens or the path is 404.
+version=""
+deadline=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$deadline" ]; do
+    if version=$($DC exec -T "$SERVICE" python -c 'import json, os, urllib.request; d = json.load(urllib.request.urlopen("http://127.0.0.1:%s/health" % os.environ.get("MCP_PORT", "8000"), timeout=5)); assert d["status"] == "ok"; print(d["server_version"])' 2>/dev/null); then
+        break
+    fi
+    version=""
+    sleep 2
+done
+[ -n "$version" ] || { echo "[deployMcp] ERROR: $SERVICE did not answer GET /health within 60 s; see '$DC logs $SERVICE' in $PWD"; exit 1; }
+echo "[deployMcp] $SERVICE answers /health, server_version $version"
 
 docker image prune -f >/dev/null 2>&1 || true
 echo "[deployMcp] done"
